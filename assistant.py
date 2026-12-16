@@ -718,12 +718,15 @@ def main():
     model_mode = "default"
     print("=" * 52)
     print(" Qwen 助手：Qwen3 4B 文本（/big 切 7B）+ Qwen3-VL 识图 + Bing 联网 + 文件操作")
-    print(" 直接输入问题；/help 查看命令；/exit 退出")
+    print(" 直接输入问题；/help 查看命令；/exit 退出；运行中 Ctrl+C 可中断")
     print("=" * 52)
 
     args = sys.argv[1:]
     if args:
-        handle(" ".join(args))
+        try:
+            handle(" ".join(args))
+        except KeyboardInterrupt:
+            print("\n[中断] 已取消当前操作。")
 
     while True:
         try:
@@ -731,8 +734,11 @@ def main():
         except (EOFError, KeyboardInterrupt):
             print()
             break
-        if not handle(raw):
-            break
+        try:
+            if not handle(raw):
+                break
+        except KeyboardInterrupt:
+            print("\n[中断] 已取消当前操作，回到输入。")
 
 
 if __name__ == "__main__":
