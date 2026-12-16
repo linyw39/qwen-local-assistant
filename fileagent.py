@@ -45,7 +45,9 @@ READ_MAX = 4000
 FULL_READ_MAX = 120000
 CHUNK_CHARS = 2400
 MAX_CHUNKS_TOTAL = 24
-MAX_READ_FILES = 40
+MAX_CHUNKS_PER_FILE = 4
+MAX_PICK_FILES = 8
+MAX_READ_FILES = 60
 SUMMARY_DIR = os.path.join(BASE_DIR, "summaries")
 
 TEXT_EXT = {
@@ -956,12 +958,90 @@ def _compress_to_budget(model, ctx, label, body, budget, max_rounds=4):
     return body
 
 
+def _fallback_pick(files, text, limit=MAX_PICK_FILES):
+    """模型筛选失败时的规则兜底：优先说明文档/脚本/结果，跳过日志和二进制。"""
+    low = text.lower()
+    want_log = any(w in text for w in ("日志", "log", "报错", "错误"))
+
+    def score(fp):
+        ext = os.path.splitext(fp)[1].lower()
+        name = os.path.basename(fp).lower()
+        s = 0
+        if ext in TEXT_EXT or ext in DOC_EXT or ext == ".pdf":
+            s += 2
+        if ext == ".log":
+            s += 3 if want_log else -3
+        if ext in (".py", ".js", ".ts", ".sh", ".bat", ".cmd", ".md", ".txt", ".json"):
+            s += 2
+        if any(w in low for w in re.findall(r"[a-z0-9_]{3,}", name)):
+            s += 4
+        if any(k in text and k in name for k in ("结果", "报告", "说明", "readme", "config", "参数")):
+            s += 3
+        return s
+
+    try:
+        ranked = sorted(files, key=lambda p: (-score(p), os.path.getsize(p)))
+    except OSError:
+        ranked = sorted(files, key=lambda p: -score(p))
+    return ranked[:limit]
+
+
+def _select_files(text, files, model, ctx):
+    """第一轮：只看文件名/大小/类型，让模型挑出最值得精读的文件。"""
+    if len(files) <= 2:
+        return files, "文件很少，直接精读"
+    entries = []
+    for i, fp in enumerate(files, 1):
+        try:
+            sz = human_size(os.path.getsize(fp))
+        except OSError:
+            sz = "?"
+        entries.append(f"{i}. {fp.replace(chr(92), '/')}  ({sz})")
+    listing = "\n".join(entries)
+    msgs = [
+        {"role": "system", "content":
+            "你是文件筛选助手。用户想了解一批文件的内容。请只根据文件名、大小、路径，"
+            "选出最值得精读的文件：优先说明文档、脚本、结果和配置；跳过图片、二进制，"
+            "以及明显的运行日志/缓存（除非用户明确提到日志/报错）。"
+            f"最多选 {MAX_PICK_FILES} 个。只输出 JSON："
+            '{"pick":[序号,...],"reason":"一句话"}'},
+        {"role": "user", "content": f"用户问题：{text}\n\n文件清单（共 {len(files)} 个）：\n{listing}"},
+    ]
+    raw = _call(msgs, model, ctx, as_json=True, temperature=0.1, max_tokens=300)
+    picked, reason = [], ""
+    if raw:
+        obj = lenient_json(raw)
+        if isinstance(obj, dict):
+            reason = str(obj.get("reason") or "")
+            nums = obj.get("pick") or obj.get("files") or []
+            if isinstance(nums, list):
+                for x in nums:
+                    try:
+                        idx = int(x)
+                    except (TypeError, ValueError):
+                        continue
+                    if 1 <= idx <= len(files) and files[idx - 1] not in picked:
+                        picked.append(files[idx - 1])
+                    if len(picked) >= MAX_PICK_FILES:
+                        break
+    if not picked:
+        picked = _fallback_pick(files, text)
+        reason = reason or "模型未返回有效筛选，按文件名/类型规则挑选"
+    return picked, reason
+
+
 def _read_and_summarize(text, paths, model, ctx, stream_fn):
-    """逐步读取：大文件分片 → 每片压缩摘要 → 写入临时摘要文件 → 过长再压缩 → 读回摘要文件回答。"""
-    files = _collect_targets(paths)
-    if not files:
+    """先按文件名筛选重要文件，再逐步分片读取、压缩摘要写入临时文件，最后读回摘要文件回答。"""
+    files_all = _collect_targets(paths)
+    if not files_all:
         print("[精读] 目标路径下没有文件。")
         return ""
+    if len(files_all) > 2:
+        print(f"[选读] 共 {len(files_all)} 个文件，先按文件名做第一轮分析 ...", flush=True)
+    files, reason = _select_files(text, files_all, model, ctx)
+    print(f"[选读] 选中 {len(files)}/{len(files_all)} 个：{reason}")
+    for fp in files:
+        print(f"       - {os.path.basename(fp)}")
     os.makedirs(SUMMARY_DIR, exist_ok=True)
     stamp = time.strftime("%Y%m%d_%H%M%S")
     spath = os.path.join(SUMMARY_DIR, f"summary_{stamp}.md")
@@ -969,19 +1049,18 @@ def _read_and_summarize(text, paths, model, ctx, stream_fn):
     header = (f"# 文件内容摘要（自动生成）\n"
               f"生成时间：{time.strftime('%Y-%m-%d %H:%M:%S')}\n"
               f"用户需求：{text}\n"
-              f"目标路径：{', '.join(p.replace(chr(92), '/') for p in paths)}\n\n")
+              f"目标路径：{', '.join(p.replace(chr(92), '/') for p in paths)}\n"
+              f"选读：{', '.join(os.path.basename(p) for p in files)}\n\n")
     with open(spath, "w", encoding="utf-8") as f:
         f.write(header)
-    print(f"[精读] 找到 {len(files)} 个文件，逐个读取并压缩摘要（预算约 {budget} 字）")
+    print(f"[精读] 逐篇读取并压缩摘要（预算约 {budget} 字，单文件最多 {MAX_CHUNKS_PER_FILE} 段）")
     print(f"[精读] 临时摘要文件：{spath}")
-    chunks_used, done = 0, 0
+    chunks_used, done, unread = 0, 0, []
     for idx, fp in enumerate(files, 1):
         name = fp.replace(chr(92), "/")
         if chunks_used >= MAX_CHUNKS_TOTAL:
-            print(f"[精读] 已到本次分片上限（{MAX_CHUNKS_TOTAL} 片），剩余文件未展开。")
-            with open(spath, "a", encoding="utf-8") as f:
-                f.write(f"## {name}\n（未展开：已达本次分片上限）\n\n")
-            continue
+            unread = files[idx - 1:]
+            break
         body, err = extract_text(fp, FULL_READ_MAX)
         if body is None:
             with open(spath, "a", encoding="utf-8") as f:
@@ -993,11 +1072,12 @@ def _read_and_summarize(text, paths, model, ctx, stream_fn):
                 f.write(f"## {name}\n（空文件）\n\n")
             continue
         pieces = [body[i:i + CHUNK_CHARS] for i in range(0, len(body), CHUNK_CHARS)]
-        cut = len(pieces) > MAX_CHUNKS_TOTAL - chunks_used
+        cap = min(MAX_CHUNKS_PER_FILE, MAX_CHUNKS_TOTAL - chunks_used)
+        cut = len(pieces) > cap
         if cut:
-            pieces = pieces[:MAX_CHUNKS_TOTAL - chunks_used]
+            pieces = pieces[:cap]
         print(f"[精读] {idx}/{len(files)} {os.path.basename(fp)}"
-              f"（{human_size(os.path.getsize(fp))}，{len(pieces)} 段）", flush=True)
+              f"（{human_size(os.path.getsize(fp))}，读 {len(pieces)} 段）", flush=True)
         sums = []
         for ci, piece in enumerate(pieces, 1):
             chunks_used += 1
@@ -1009,10 +1089,15 @@ def _read_and_summarize(text, paths, model, ctx, stream_fn):
         merged = "\n".join(sums).strip()
         merged = _compress_to_budget(model, ctx, os.path.basename(fp), merged, 800, max_rounds=2)
         if cut:
-            merged += "\n（原文较长，只处理了前几段）"
+            merged += "\n（原文较长，只读并压缩了前几段）"
         with open(spath, "a", encoding="utf-8") as f:
             f.write(f"## {name}\n{merged or '（无摘要）'}\n\n")
         done += 1
+    if unread:
+        print(f"[精读] 分片预算已满，其余 {len(unread)} 个选中文件未展开。")
+        with open(spath, "a", encoding="utf-8") as f:
+            f.write(f"## 未展开的文件（{len(unread)} 个）\n"
+                    + "\n".join("- " + p.replace(chr(92), "/") for p in unread[:30]) + "\n\n")
     # 总摘要超预算：整体再压缩并写回临时文件
     with open(spath, encoding="utf-8") as f:
         full = f.read()
@@ -1051,7 +1136,11 @@ def run(text, model=None, ctx=8192, stream_fn=None):
     if known:
         _LAST["paths"] = known[:5]
     if _is_content_read_task(text, known):
-        return _read_and_summarize(text, known, model, ctx, stream_fn)
+        try:
+            return _read_and_summarize(text, known, model, ctx, stream_fn)
+        except KeyboardInterrupt:
+            print("\n[精读] 已中断。已完成的部分保留在 summaries/ 摘要文件里。")
+            return ""
     system = _system_prompt(known)
     preloaded = _preload(known)
     if preloaded:
