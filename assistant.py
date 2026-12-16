@@ -349,6 +349,9 @@ META_PATTERNS = (
     r"你的(能力|功能|模型|上下文|显存|记忆)",
     r"你(是|叫)谁",
     r"怎么用你",
+    r"你.{0,4}模型.{0,12}(显存|显卡|GPU|内存|配置|要求|多少|多大)",
+    r"(运行|跑|部署|装|占).{0,8}(你|模型|助手).{0,12}(显存|显卡|GPU|内存|配置|要求)",
+    r"(显存|显卡|GPU|内存|配置).{0,8}(需要|要求|多少|多大|够吗|够不够|占用)",
 )
 
 
@@ -375,15 +378,18 @@ def meta_answer(text):
         return (f"当前上下文窗口是 {effective_ctx()} tokens，约 {effective_ctx() * 3 // 4} 个汉字。"
                 "用 /ctx 4096|6144|8192 可以调整；/context 查看当前用量；"
                 "/clear 清空对话记忆。")
+    if re.search(r"显存|显卡|GPU|内存|配置|要求", t, re.I):
+        return ("模型权重占用（约）：qwen3:4b-instruct 2.5GB；"
+                "qwen2.5:7b-instruct-q4_K_M 4.7GB（/big）；"
+                "qwen2.5:3b-instruct-q5_K_M 2.2GB（/fast）；"
+                "qwen3-vl:4b 识图 5.9GB。还要加上下文 KV cache（8K 上下文约几百 MB）。"
+                "本机 RTX 2060 Laptop 6GB：4B/3B 很宽裕，7B 比较紧（约 82% 显存），"
+                "识图接近占满；模型空闲 5 分钟自动卸载，识图后可用 /stopvision 立即释放。")
     if re.search(r"模型", t):
         return ("默认文本模型 qwen3:4b-instruct（2.5GB，约 20-24 tok/s，100% GPU）；"
                 "/big 切到 qwen2.5:7b-instruct-q4_K_M（4.7GB，约 11-24 tok/s）；"
                 "/fast 切到 qwen2.5:3b-instruct-q5_K_M（2.2GB）；"
-                "识图用 qwen3-vl:4b（3.3GB）。")
-    if re.search(r"显存|显卡|GPU", t, re.I):
-        return ("显卡是 RTX 2060 Laptop 6GB。7B 文本约占 4.75GB（约 82% GPU），"
-                "识图约占 5.9GB；模型空闲 5 分钟自动卸载，"
-                "识图后可用 /stopvision 立即释放。")
+                "识图用 qwen3-vl:4b（约 5.9GB）。")
     if re.search(r"识图|看图|图片|OCR", t, re.I):
         return ("能识图。用 /image <图片路径>，或把图片拖到「Qwen 助手」图标上。"
                 "支持内容描述、颜色/物体识别、中文 OCR。"
