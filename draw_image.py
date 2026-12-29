@@ -28,7 +28,7 @@ COMFY_PY = os.path.join(COMFY_DIR, "python_embeded", "python.exe")
 COMFY_MAIN = os.path.join(COMFY_DIR, "ComfyUI", "main.py")
 COMFY_LOG = os.path.join(os.path.dirname(COMFY_DIR), "comfyui_server.log")
 OUT_DIR = os.environ.get("DRAW_OUT_DIR") or os.path.join(
-    os.environ.get("USERPROFILE") or os.path.expanduser("~"), "Desktop")
+    os.environ.get("USERPROFILE") or os.path.expanduser("~"), "Desktop", "AI画图")
 CKPT = "v1-5-pruned-emaonly-fp16.safetensors"
 NEG_DEFAULT = "blurry, low quality, bad anatomy, watermark, text, signature"
 

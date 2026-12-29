@@ -8,7 +8,7 @@
 
 - **本地对话**：默认 `qwen3:4b-instruct`（`/big` 切 7B，`/fast` 切 3B），每轮注入当前电脑时间，时间类问题直接读系统时钟回答。
 - **识图 / OCR**：`qwen3-vl:4b`，支持 `/image`、`/research`（识图后联网）、把图片拖到启动脚本上。
-- **本地画图**：直接说“画一张……”或 `/draw <描述>`。本地 Qwen 先把中文描述转成英文提示词，再调用本机 ComfyUI（Stable Diffusion 1.5）出 512×512 的图（约 10～20 秒；说“横版/竖版”可切 768×512 / 512×768），直接存到桌面并自动打开。需要另外装好 ComfyUI 便携版和 SD1.5 模型，路径可用 `COMFY_DIR` / `COMFY_URL` 等环境变量改。
+- **本地画图**：直接说“画一张……”或 `/draw <描述>`。本地 Qwen 先把中文描述转成英文提示词，再调用本机 ComfyUI（Stable Diffusion 1.5）出 512×512 的图（约 10～20 秒；说“横版/竖版”可切 768×512 / 512×768），存到桌面 `AI画图` 文件夹并自动打开。需要另外装好 ComfyUI 便携版和 SD1.5 模型，路径可用 `COMFY_DIR` / `COMFY_URL` 等环境变量改。
 - **Bing 联网**：自动判断事实/时效问题走搜索，并列出参考来源；支持 `/web` 强制搜索、`/url` 读指定网页。
 - **本地文件操作**：
   - 只读（`ls` / `read` / `find`）直接执行；
@@ -93,7 +93,7 @@ python -X utf8 assistant.py
 | `OLLAMA_BASE` | `http://127.0.0.1:11434` | Ollama 服务地址（统一供四个脚本使用） |
 | `COMFY_URL` | `http://127.0.0.1:8188` | 本地 ComfyUI 服务地址 |
 | `COMFY_DIR` | `D:\creative_env\ComfyUI_cu126\ComfyUI_windows_portable` | ComfyUI 便携版目录（没启动时会自动拉起） |
-| `DRAW_OUT_DIR` | 桌面 | 画图输出目录 |
+| `DRAW_OUT_DIR` | 桌面 `AI画图` | 画图输出目录 |
 
 ## 目录结构
 
@@ -102,7 +102,7 @@ assistant.py     主入口：REPL、命令、路由、本地聊天/识图/联网
 fileagent.py     文件代理：路径校验、JSON 计划、确认/备份/撤销、find/ls/read、精读压缩摘要
 ask_web.py       Bing 搜索 + 网页正文提取 + 来源整理
 ask_image.py     识图（Ollama 原生 chat API）
-draw_image.py    本地画图：Qwen 转英文提示词 + 调用 ComfyUI (SD1.5) + 存图到桌面
+draw_image.py    本地画图：Qwen 转英文提示词 + 调用 ComfyUI (SD1.5) + 存图到桌面 AI画图 文件夹
 assistant.cmd    Windows 启动脚本
 summaries/       运行后生成：临时摘要文件（自动创建）
 backups/         运行后生成：写入前自动备份与 manifest（自动创建）
