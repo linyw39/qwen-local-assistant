@@ -12,6 +12,7 @@ from datetime import datetime
 
 import ask_web as web
 import fileagent
+import draw_image
 
 DEFAULT_MODEL = os.environ.get("TEXT_MODEL", "qwen3:4b-instruct")
 BIG_MODEL = os.environ.get("BIG_MODEL", "qwen2.5:7b-instruct-q4_K_M")
@@ -55,6 +56,8 @@ SYSTEM_CHAT = (
     "- 默认文本模型 Qwen3 4B（/big 可切 Qwen2.5 7B，/fast 切 3B）\n"
     "- 视觉模型 Qwen3-VL 4B，能识图和中文 OCR\n"
     "- 能通过 Bing 联网搜索，能读取指定网页（/url）\n"
+    "- 能本地画图：直接说“画一张……”或 /draw <描述>，用本地 ComfyUI + Stable Diffusion 1.5 "
+    "生成，图片存到 桌面\\AI画图\\ 并自动打开（约 10～20 秒一张）\n"
     "- 能读写、整理本地文件：读文件总结、批量重命名、按类型归类、搜索文件内容、生成新文件"
     "（/file 或直接说要求）；改动前先给方案等确认，执行前自动备份，/undo 可撤销\n"
     "- 重要：只有 /file 真正执行后才会显示 [完成] 结果。普通聊天里你绝不能声称"
@@ -343,7 +346,8 @@ def is_venting(text):
 
 META_PATTERNS = (
     r"介绍.{0,6}(你的)?(能力|功能)",
-    r"你(能|会|可以)(做|干|识别|看图|识图|联网|上网|搜索)",
+    r"你(能|会|可以)(做|干|识别|看图|识图|联网|上网|搜索|画图|画画|画|生图|生成图片)",
+    r"(你|本地).{0,6}(能|会|可以).{0,4}(画|生图|出图)",
     r"你(是|用|用的).{0,8}(什么|哪个)?模型",
     r"你.{0,6}(上下文|上下问|窗口|记忆).{0,8}(多少|多大|多长)",
     r"你的(能力|功能|模型|上下文|显存|记忆)",
@@ -394,6 +398,11 @@ def meta_answer(text):
         return ("能识图。用 /image <图片路径>，或把图片拖到「Qwen 助手」图标上。"
                 "支持内容描述、颜色/物体识别、中文 OCR。"
                 "识图约占 5.9GB 显存，用完可 /stopvision。")
+    if re.search(r"画图|画画|生图|生成图|生成图片|出图|画一张|画个|画只", t):
+        return ("能本地画图。直接在对话里说“画一张……”，或 /draw <描述>。\n"
+                "流程：你的描述 → 本地 Qwen 转成英文提示词 → 本地 ComfyUI (Stable Diffusion 1.5) 出图。\n"
+                "默认 512×512（说“横版”出 768×512，“竖版”出 512×768），约 10～20 秒一张；"
+                "图片存到 桌面\\AI画图\\ 并自动打开。")
     if re.search(r"联网|上网|搜索|Bing|网页", t, re.I):
         return ("能联网，走 Bing（Google/DuckDuckGo 在当前网络不可达）。"
                 "直接提问会自动判断，或 /web 强制搜索；回答会列出来源。"
@@ -407,6 +416,8 @@ def meta_answer(text):
             "5. 识图后联网查资料：/research <图片>\n"
             "6. 文件操作：/file 读文件总结、批量重命名、按类型整理、搜索内容、写新文件；"
             "先出方案、确认后执行，改前自动备份，/undo 撤销\n"
+            "7. 本地画图：直接说“画一张……”或 /draw <描述>，ComfyUI + SD1.5 出图，"
+            "存到 桌面\\AI画图\\ 并自动打开\n"
             "限制：上下文 4096 tokens（约 3000 汉字）；识图约占 5.9GB 显存；"
             "只能读公开网页。\n"
             "输入 /help 查看全部命令。")
@@ -552,6 +563,16 @@ def do_file(text):
         add_turn(text, answer)
 
 
+def do_draw(text):
+    try:
+        path, prompt = draw_image.draw(text, model=current_text_model(), say=print)
+    except Exception as e:
+        print(f"[画图] 失败：{e}")
+        return
+    add_note(f"用户让我画了图：{text}，已保存到 {path}")
+    add_turn(text, f"[画图] 已生成图片：{path}")
+
+
 def stop_vision():
     try:
         req = urllib.request.Request(
@@ -572,6 +593,7 @@ HELP = """
   /image <图片路径> [问题]   识图（也可直接把图片拖进窗口）
   /research <图片路径> [问题] 识图 + 联网查资料
   /url <网址> [问题]    读取指定网页并回答
+  /draw <描述>         画一张图（如：/draw 一只戴红围巾的小猫，夜晚石板路）
   /file <指令>         读写/整理文件（如：/file 把桌面 test 里的 txt 加前缀 draft_）
   /undo                撤销上一次文件操作（从自动备份还原）
   /fast                切换到 3B 最快模式（再按一次回默认）
@@ -585,6 +607,7 @@ HELP = """
   /clear               清空对话记忆
   /exit                退出
 直接输入问题时会自动判断：事实/时效类问题走联网，闲聊走本地。
+直接说“画一张……”会自动调用本地画图（ComfyUI + SD1.5）。
 """
 
 
@@ -675,10 +698,20 @@ def handle(raw):
     if low == "/undo":
         fileagent.undo()
         return True
+    if low.startswith("/draw"):
+        rest = raw[5:].strip()
+        if not rest:
+            print("用法：/draw <描述>，例如 /draw 一只戴红围巾的小猫，夜晚石板路")
+        else:
+            do_draw(rest)
+        return True
     if low.startswith("/url"):
         do_url(raw[4:].strip())
         return True
 
+    if draw_image.looks_like_draw(raw):
+        do_draw(raw)
+        return True
     img, q = find_image(raw)
     if img:
         do_image(img, q)
@@ -717,7 +750,7 @@ def main():
     global model_mode
     model_mode = "default"
     print("=" * 52)
-    print(" Qwen 助手：Qwen3 4B 文本（/big 切 7B）+ Qwen3-VL 识图 + Bing 联网 + 文件操作")
+    print(" Qwen 助手：Qwen3 4B 文本（/big 切 7B）+ Qwen3-VL 识图 + Bing 联网 + 文件操作 + 本地画图")
     print(" 直接输入问题；/help 查看命令；/exit 退出；运行中 Ctrl+C 可中断")
     print("=" * 52)
 
